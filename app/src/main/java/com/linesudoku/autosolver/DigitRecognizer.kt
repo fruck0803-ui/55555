@@ -27,83 +27,39 @@ class DigitRecognizer {
     suspend fun recognizeBoard(screen: Bitmap, layout: BoardDetector.DetectedLayout): IntArray {
         val board = IntArray(81) { 0 }
         val rect = layout.boardRect
+        val ambiguousCells = mutableListOf<Pair<Int, Bitmap>>()
 
-        val left = rect.left.coerceIn(0, screen.width - 1)
-        val top = rect.top.coerceIn(0, screen.height - 1)
-        val width = rect.width().coerceAtMost(screen.width - left)
-        val height = rect.height().coerceAtMost(screen.height - top)
-        if (width <= 0 || height <= 0) return board
-
-        // Stage 1: Whole-board OCR on the natural (non-binarized) cropped board
-        val boardCrop = Bitmap.createBitmap(screen, left, top, width, height)
-        try {
-            val scale = if (width < 900) 2f else 1f
-            val ocrBmp = if (scale > 1f) {
-                Bitmap.createScaledBitmap(
-                    boardCrop,
-                    (width * scale).toInt(),
-                    (height * scale).toInt(),
-                    true
-                )
-            } else {
-                boardCrop
-            }
-
-            val cellW = ocrBmp.width / 9f
-            val cellH = ocrBmp.height / 9f
-            val detections = recognizeAllElements(ocrBmp)
-            if (ocrBmp !== boardCrop) ocrBmp.recycle()
-
-            for ((box, rawText) in detections) {
-                val cleaned = normalizeDigits(rawText).filter { it in '1'..'9' }
-                if (cleaned.isEmpty()) continue
-
-                if (cleaned.length == 1) {
-                    val col = (box.exactCenterX() / cellW).toInt()
-                    val row = (box.exactCenterY() / cellH).toInt()
-                    if (row in 0..8 && col in 0..8) {
-                        board[row * 9 + col] = cleaned[0].digitToInt()
-                    }
+        // Stage 1: Exact LINE Sudoku 16x20 template matching (fast & immune to ML Kit misreads)
+        for (r in 0 until 9) {
+            for (c in 0 until 9) {
+                val match = LineSudokuTemplateMatcher.matchCell(screen, rect, r, c)
+                if (match.isEmpty) continue
+                if (match.score >= 0.72f && match.digit in 1..9) {
+                    board[r * 9 + c] = match.digit
                 } else {
-                    val charW = box.width().toFloat() / cleaned.length
-                    cleaned.forEachIndexed { idx, ch ->
-                        val cx = box.left + (idx + 0.5f) * charW
-                        val cy = box.exactCenterY()
-                        val col = (cx / cellW).toInt()
-                        val row = (cy / cellH).toInt()
-                        if (row in 0..8 && col in 0..8 && board[row * 9 + col] == 0) {
-                            board[row * 9 + col] = ch.digitToInt()
-                        }
+                    val cellBmp = BoardDetector.extractRawCellIfNonEmpty(screen, rect, r, c)
+                    if (cellBmp != null) {
+                        ambiguousCells.add((r * 9 + c) to cellBmp)
+                    } else if (match.digit in 1..9) {
+                        board[r * 9 + c] = match.digit
                     }
                 }
             }
-        } finally {
-            boardCrop.recycle()
         }
 
-        // Stage 2: Find any cells that visibly contain ink but were missed in Stage 1,
-        // pack them into a clean spaced horizontal strip, and run ML Kit once per batch.
-        val missedCells = mutableListOf<Pair<Int, Bitmap>>()
-        for (r in 0 until 9) {
-            for (c in 0 until 9) {
-                if (board[r * 9 + c] != 0) continue
-                val cellBmp = BoardDetector.extractRawCellIfNonEmpty(screen, rect, r, c) ?: continue
-                missedCells.add((r * 9 + c) to cellBmp)
-            }
-        }
-
-        if (missedCells.isNotEmpty()) {
+        // Stage 2: ML Kit strip OCR fallback only if any non-empty cell had low template score
+        if (ambiguousCells.isNotEmpty()) {
             try {
                 val batchSize = 9
-                for (start in missedCells.indices step batchSize) {
-                    val batch = missedCells.subList(
+                for (start in ambiguousCells.indices step batchSize) {
+                    val batch = ambiguousCells.subList(
                         start,
-                        (start + batchSize).coerceAtMost(missedCells.size)
+                        (start + batchSize).coerceAtMost(ambiguousCells.size)
                     )
                     recognizeStripBatch(batch, board)
                 }
             } finally {
-                missedCells.forEach { it.second.recycle() }
+                ambiguousCells.forEach { it.second.recycle() }
             }
         }
 
@@ -155,8 +111,10 @@ class DigitRecognizer {
      * of the 1..9 number keypad buttons.
      */
     suspend fun detectKeypadCenters(screen: Bitmap, boardRect: Rect): Array<PointF>? {
-        val cropTop = boardRect.bottom.coerceIn(0, screen.height - 1)
-        val cropHeight = screen.height - cropTop
+        val cropTop = (boardRect.bottom + (screen.height - boardRect.bottom) * 0.25f)
+            .toInt().coerceIn(0, screen.height - 1)
+        val cropBottom = (screen.height * 0.925f).toInt().coerceIn(cropTop + 1, screen.height)
+        val cropHeight = cropBottom - cropTop
         if (cropHeight < 40) return null
 
         val lowerRegion = Bitmap.createBitmap(screen, 0, cropTop, screen.width, cropHeight)

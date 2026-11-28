@@ -31,7 +31,7 @@ object ScreenCaptureManager {
     private var screenWidth = 0
     private var screenHeight = 0
 
-    var clickDelayMs: Long = 120L
+    var clickDelayMs: Long = 160L
     var numberFirstMode: Boolean = false
 
     fun start(context: Context, resultCode: Int, data: Intent) {

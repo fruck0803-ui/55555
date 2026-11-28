@@ -217,7 +217,12 @@ class OverlayControlService : Service() {
                 }
 
                 if (!result.success) {
-                    updateStatus(if (recognizedCount < 17) "只認到${recognizedCount}格" else "辨識衝突重試")
+                    val msg = when (result.failureReason) {
+                        SudokuSolver.FailureReason.TOO_FEW_CLUES -> "只認到${recognizedCount}格"
+                        SudokuSolver.FailureReason.MULTIPLE_SOLUTIONS -> "有漏認(${recognizedCount}格)重試"
+                        else -> "辨識有誤(${recognizedCount}格)"
+                    }
+                    updateStatus(msg)
                     return@launch
                 }
 

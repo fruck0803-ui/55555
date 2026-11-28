@@ -25,6 +25,92 @@ object BoardDetector {
         val width = screen.width
         val height = screen.height
 
+        val boardRect = detectLineYellowBoard(screen)
+            ?: detectGrayscaleBoard(screen)
+            ?: return null
+
+        val cellW = boardRect.width() / 9f
+        val cellH = boardRect.height() / 9f
+        val cellCenters = Array(81) { idx ->
+            val r = idx / 9
+            val c = idx % 9
+            PointF(
+                boardRect.left + (c + 0.5f) * cellW,
+                boardRect.top + (r + 0.5f) * cellH
+            )
+        }
+
+        val keypadCenters = estimateKeypadCenters(width, height, boardRect)
+        return DetectedLayout(boardRect, cellCenters, keypadCenters)
+    }
+
+    /**
+     * Detects LINE Sudoku's signature warm yellow/gold outer 9x9 grid border
+     * (mean RGB ~245, 218, 145) with pixel-accurate alignment.
+     */
+    private fun detectLineYellowBoard(screen: Bitmap): Rect? {
+        val width = screen.width
+        val height = screen.height
+        val searchTop = (height * 0.15f).toInt()
+        val searchBottom = (height * 0.74f).toInt()
+        val searchH = searchBottom - searchTop
+        if (searchH <= 0) return null
+
+        val pixels = IntArray(width * searchH)
+        screen.getPixels(pixels, 0, width, 0, searchTop, width, searchH)
+
+        val rowYellow = IntArray(searchH)
+        val colYellow = IntArray(width)
+
+        for (y in 0 until searchH) {
+            val rowOff = y * width
+            for (x in 0 until width) {
+                val c = pixels[rowOff + x]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                if (r > 195 && g > 165 && (r - b) > 45 && (g - b) > 30) {
+                    rowYellow[y]++
+                    colYellow[x]++
+                }
+            }
+        }
+
+        val minColRun = (width * 0.30f).toInt()
+        val minRowRun = (width * 0.30f).toInt()
+
+        var left = -1
+        var right = -1
+        for (x in 0 until width) {
+            if (colYellow[x] >= minColRun) {
+                if (left == -1) left = x
+                right = x
+            }
+        }
+
+        var top = -1
+        var bottom = -1
+        for (y in 0 until searchH) {
+            if (rowYellow[y] >= minRowRun) {
+                if (top == -1) top = y
+                bottom = y
+            }
+        }
+
+        if (left == -1 || right == -1 || top == -1 || bottom == -1) return null
+        val bw = right - left
+        val bh = bottom - top
+        if (bw < width * 0.65f || bh < width * 0.65f) return null
+        val aspect = bw.toFloat() / bh.toFloat()
+        if (aspect !in 0.92f..1.08f) return null
+
+        return Rect(left, searchTop + top, right, searchTop + bottom)
+    }
+
+    private fun detectGrayscaleBoard(screen: Bitmap): Rect? {
+        val width = screen.width
+        val height = screen.height
+
         // Restrict vertical search to middle band where Sudoku boards appear on mobile screens
         val searchTop = (height * 0.12f).toInt()
         val searchBottom = (height * 0.78f).toInt()
@@ -101,21 +187,7 @@ object BoardDetector {
         }
 
         val boardRect = Rect(left, boardTop, left + boardSize, boardTop + boardSize)
-        if (boardRect.bottom > height) return null
-
-        val cellW = boardRect.width() / 9f
-        val cellH = boardRect.height() / 9f
-        val cellCenters = Array(81) { idx ->
-            val r = idx / 9
-            val c = idx % 9
-            PointF(
-                boardRect.left + (c + 0.5f) * cellW,
-                boardRect.top + (r + 0.5f) * cellH
-            )
-        }
-
-        val keypadCenters = estimateKeypadCenters(width, height, boardRect)
-        return DetectedLayout(boardRect, cellCenters, keypadCenters)
+        return if (boardRect.bottom <= height) boardRect else null
     }
 
     /**
@@ -123,10 +195,7 @@ object BoardDetector {
      * below the board and action toolbar.
      */
     private fun estimateKeypadCenters(width: Int, height: Int, boardRect: Rect): Array<PointF> {
-        val keypadY = min(
-            height * 0.86f,
-            boardRect.bottom + (height - boardRect.bottom) * 0.56f
-        )
+        val keypadY = height * 0.869f
         val horizontalMargin = width * 0.04f
         val usableWidth = width - horizontalMargin * 2f
         val keyStep = usableWidth / 9f
@@ -217,14 +286,16 @@ object BoardDetector {
 
 
     /**
-     * Crops the natural anti-aliased interior of a cell if it visibly contains a digit.
+     * Crops a cell interior, checks if it contains a real digit, and soft-normalizes
+     * its background to pure white while preserving smooth anti-aliased dark digit strokes.
+     * Eliminates colored selection highlights that otherwise create false box edges in OCR.
      */
     fun extractRawCellIfNonEmpty(screen: Bitmap, boardRect: Rect, row: Int, col: Int): Bitmap? {
         val cellW = boardRect.width() / 9f
         val cellH = boardRect.height() / 9f
 
-        val padX = (cellW * 0.12f).toInt()
-        val padY = (cellH * 0.12f).toInt()
+        val padX = (cellW * 0.14f).toInt()
+        val padY = (cellH * 0.14f).toInt()
 
         val x = (boardRect.left + col * cellW).toInt() + padX
         val y = (boardRect.top + row * cellH).toInt() + padY
@@ -235,20 +306,33 @@ object BoardDetector {
         val raw = Bitmap.createBitmap(screen, x, y, w, h)
         val pixels = IntArray(w * h)
         raw.getPixels(pixels, 0, w, 0, 0, w, h)
+        raw.recycle()
 
-        val bgLum = (
-            luminance(pixels[0]) +
-                luminance(pixels[w - 1]) +
-                luminance(pixels[(h - 1) * w]) +
-                luminance(pixels[h * w - 1])
-            ) / 4
+        // Estimate background luminance from the 8 border samples
+        val borderSamples = intArrayOf(
+            luminance(pixels[0]),
+            luminance(pixels[w / 2]),
+            luminance(pixels[w - 1]),
+            luminance(pixels[(h / 2) * w]),
+            luminance(pixels[(h / 2) * w + w - 1]),
+            luminance(pixels[(h - 1) * w]),
+            luminance(pixels[(h - 1) * w + w / 2]),
+            luminance(pixels[h * w - 1])
+        ).sortedArray()
+        val bgLum = borderSamples[4]
 
         var inkCount = 0
         var minY = h
         var maxY = 0
+        var maxDiff = 1
+
+        val diffs = IntArray(w * h)
         for (py in 0 until h) {
             for (px in 0 until w) {
-                if (abs(luminance(pixels[py * w + px]) - bgLum) > 28) {
+                val diff = abs(luminance(pixels[py * w + px]) - bgLum)
+                diffs[py * w + px] = diff
+                if (diff > maxDiff) maxDiff = diff
+                if (diff > 28) {
                     inkCount++
                     if (py < minY) minY = py
                     if (py > maxY) maxY = py
@@ -258,11 +342,26 @@ object BoardDetector {
 
         val inkRatio = inkCount.toFloat() / (w * h)
         val bboxHeightRatio = if (maxY >= minY) (maxY - minY + 1).toFloat() / h else 0f
-        if (inkRatio < 0.018f || bboxHeightRatio < 0.30f) {
-            raw.recycle()
+        if (inkRatio < 0.018f || bboxHeightRatio < 0.30f || maxDiff < 35) {
             return null
         }
-        return raw
+
+        // Soft contrast-stretched grayscale on pure white background
+        val outPixels = IntArray(w * h)
+        for (i in diffs.indices) {
+            val d = diffs[i]
+            val gray = if (d < 16) {
+                255
+            } else {
+                val strength = ((d - 16).toFloat() / (maxDiff - 16).coerceAtLeast(1)).coerceIn(0f, 1f)
+                (255 * (1f - strength)).toInt().coerceIn(0, 255)
+            }
+            outPixels[i] = Color.rgb(gray, gray, gray)
+        }
+
+        val clean = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        clean.setPixels(outPixels, 0, w, 0, 0, w, h)
+        return clean
     }
 
     private fun luminance(color: Int): Int {
