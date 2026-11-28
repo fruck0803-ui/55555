@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LINE 數獨自動解題</string>
+    <string name="accessibility_service_label">LINE 數獨自動點擊服務</string>
+    <string name="accessibility_service_description">用於在數獨棋盤與數字鍵盤上自動執行點擊填答手勢。</string>
+</resources>
