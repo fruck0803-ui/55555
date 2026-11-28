@@ -62,6 +62,10 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
 
+        binding.switchNumberFirst.setOnCheckedChangeListener { _, isChecked ->
+            ScreenCaptureManager.numberFirstMode = isChecked
+        }
+
         binding.btnStartOverlay.setOnClickListener {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "請先開啟「懸浮視窗權限」", Toast.LENGTH_SHORT).show()

@@ -9,16 +9,22 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import kotlinx.coroutines.delay
 
 /**
  * Holds the MediaProjection session and captures fresh screen Bitmaps on demand.
+ * Compliant with Android 14+ (registers MediaProjection.Callback before creating VirtualDisplay)
+ * and uses full physical display bounds so tap coordinates align 1:1 with AccessibilityService.
  */
 object ScreenCaptureManager {
 
     private var mediaProjection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
 
@@ -26,18 +32,42 @@ object ScreenCaptureManager {
     private var screenHeight = 0
 
     var clickDelayMs: Long = 120L
+    var numberFirstMode: Boolean = false
 
     fun start(context: Context, resultCode: Int, data: Intent) {
         stop()
-        val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val metrics = context.resources.displayMetrics
-        screenWidth = metrics.widthPixels
-        screenHeight = metrics.heightPixels
-        val density = metrics.densityDpi
+        val manager =
+            context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-        mediaProjection = manager.getMediaProjection(resultCode, data)
+        val density = context.resources.displayMetrics.densityDpi
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            screenWidth = bounds.width()
+            screenHeight = bounds.height()
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            screenWidth = metrics.widthPixels
+            screenHeight = metrics.heightPixels
+        }
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        val projection = manager.getMediaProjection(resultCode, data) ?: return
+        mediaProjection = projection
+
+        // Required on Android 14 (API 34)+ before calling createVirtualDisplay
+        val callback = object : MediaProjection.Callback() {
+            override fun onStop() {
+                stop()
+            }
+        }
+        projectionCallback = callback
+        projection.registerCallback(callback, mainHandler)
+
         imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
+        virtualDisplay = projection.createVirtualDisplay(
             "LineSudokuCapture",
             screenWidth,
             screenHeight,
@@ -45,14 +75,13 @@ object ScreenCaptureManager {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader?.surface,
             null,
-            Handler(Looper.getMainLooper())
+            mainHandler
         )
     }
 
     suspend fun captureBitmap(): Bitmap? {
         val reader = imageReader ?: return null
-        // Wait briefly for a fresh frame
-        for (attempt in 0 until 8) {
+        for (attempt in 0 until 10) {
             val image = reader.acquireLatestImage()
             if (image != null) {
                 return try {
@@ -87,7 +116,21 @@ object ScreenCaptureManager {
         virtualDisplay = null
         imageReader?.close()
         imageReader = null
-        mediaProjection?.stop()
+        val projection = mediaProjection
+        val callback = projectionCallback
         mediaProjection = null
+        projectionCallback = null
+        if (projection != null) {
+            if (callback != null) {
+                try {
+                    projection.unregisterCallback(callback)
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                projection.stop()
+            } catch (_: Exception) {
+            }
+        }
     }
 }

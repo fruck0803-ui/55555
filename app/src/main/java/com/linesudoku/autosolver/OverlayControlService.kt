@@ -1,5 +1,6 @@
 package com.linesudoku.autosolver
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -56,7 +57,8 @@ class OverlayControlService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
 
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         } else {
@@ -64,7 +66,7 @@ class OverlayControlService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
 
-        if (resultCode != -1 && resultData != null) {
+        if (resultCode == Activity.RESULT_OK && resultData != null) {
             ScreenCaptureManager.start(this, resultCode, resultData)
         }
 
@@ -175,7 +177,6 @@ class OverlayControlService : Service() {
         solveJob = serviceScope.launch {
             try {
                 updateStatus("擷取畫面...")
-                // Briefly hide overlay so it never obscures the Sudoku board
                 overlayView?.visibility = View.INVISIBLE
                 delay(120)
                 val screen = withContext(Dispatchers.Default) {
@@ -197,6 +198,11 @@ class OverlayControlService : Service() {
                     updateStatus("找不到棋盤")
                     return@launch
                 }
+
+                updateStatus("定位數字鍵...")
+                val detectedKeypad = withContext(Dispatchers.Default) {
+                    recognizer.detectKeypadCenters(screen, layout.boardRect)
+                } ?: layout.keypadCenters
 
                 updateStatus("辨識數字...")
                 val board = withContext(Dispatchers.Default) {
@@ -220,19 +226,40 @@ class OverlayControlService : Service() {
                     return@launch
                 }
 
-                updateStatus("填答 0/${moves.size}")
-                for ((index, move) in moves.withIndex()) {
-                    if (!isActive) break
-                    val cellPoint = layout.cellCenters[move.row * 9 + move.col]
-                    val keyPoint = layout.keypadCenters[move.digit - 1]
+                updateStatus("自動填入 0/${moves.size}")
+                if (ScreenCaptureManager.numberFirstMode) {
+                    // Number-first mode: tap digit 1..9 once, then tap all target cells for that digit
+                    var filled = 0
+                    val grouped = moves.groupBy { it.digit }
+                    for (digit in 1..9) {
+                        val digitMoves = grouped[digit] ?: continue
+                        if (!isActive) break
+                        val keyPoint = detectedKeypad[digit - 1]
+                        accessibility.tap(keyPoint.x, keyPoint.y)
+                        for (move in digitMoves) {
+                            if (!isActive) break
+                            val cellPoint = layout.cellCenters[move.row * 9 + move.col]
+                            accessibility.tap(cellPoint.x, cellPoint.y)
+                            filled++
+                            if (filled % 3 == 0 || filled == moves.size) {
+                                updateStatus("自動填入 $filled/${moves.size}")
+                            }
+                        }
+                    }
+                } else {
+                    // Standard mode: tap cell -> tap digit key
+                    for ((index, move) in moves.withIndex()) {
+                        if (!isActive) break
+                        val cellPoint = layout.cellCenters[move.row * 9 + move.col]
+                        val keyPoint = detectedKeypad[move.digit - 1]
 
-                    // Tap cell first, then tap digit key
-                    accessibility.tap(cellPoint.x, cellPoint.y)
-                    if (!isActive) break
-                    accessibility.tap(keyPoint.x, keyPoint.y)
+                        accessibility.tap(cellPoint.x, cellPoint.y)
+                        if (!isActive) break
+                        accessibility.tap(keyPoint.x, keyPoint.y)
 
-                    if ((index + 1) % 3 == 0 || index == moves.lastIndex) {
-                        updateStatus("填答 ${index + 1}/${moves.size}")
+                        if ((index + 1) % 3 == 0 || index == moves.lastIndex) {
+                            updateStatus("自動填入 ${index + 1}/${moves.size}")
+                        }
                     }
                 }
 
