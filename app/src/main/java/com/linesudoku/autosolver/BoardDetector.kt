@@ -215,6 +215,56 @@ object BoardDetector {
         return padded
     }
 
+
+    /**
+     * Crops the natural anti-aliased interior of a cell if it visibly contains a digit.
+     */
+    fun extractRawCellIfNonEmpty(screen: Bitmap, boardRect: Rect, row: Int, col: Int): Bitmap? {
+        val cellW = boardRect.width() / 9f
+        val cellH = boardRect.height() / 9f
+
+        val padX = (cellW * 0.12f).toInt()
+        val padY = (cellH * 0.12f).toInt()
+
+        val x = (boardRect.left + col * cellW).toInt() + padX
+        val y = (boardRect.top + row * cellH).toInt() + padY
+        val w = max(1, cellW.toInt() - padX * 2)
+        val h = max(1, cellH.toInt() - padY * 2)
+        if (x < 0 || y < 0 || x + w > screen.width || y + h > screen.height) return null
+
+        val raw = Bitmap.createBitmap(screen, x, y, w, h)
+        val pixels = IntArray(w * h)
+        raw.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val bgLum = (
+            luminance(pixels[0]) +
+                luminance(pixels[w - 1]) +
+                luminance(pixels[(h - 1) * w]) +
+                luminance(pixels[h * w - 1])
+            ) / 4
+
+        var inkCount = 0
+        var minY = h
+        var maxY = 0
+        for (py in 0 until h) {
+            for (px in 0 until w) {
+                if (abs(luminance(pixels[py * w + px]) - bgLum) > 28) {
+                    inkCount++
+                    if (py < minY) minY = py
+                    if (py > maxY) maxY = py
+                }
+            }
+        }
+
+        val inkRatio = inkCount.toFloat() / (w * h)
+        val bboxHeightRatio = if (maxY >= minY) (maxY - minY + 1).toFloat() / h else 0f
+        if (inkRatio < 0.018f || bboxHeightRatio < 0.30f) {
+            raw.recycle()
+            return null
+        }
+        return raw
+    }
+
     private fun luminance(color: Int): Int {
         val r = (color shr 16) and 0xFF
         val g = (color shr 8) and 0xFF

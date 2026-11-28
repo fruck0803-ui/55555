@@ -54,6 +54,14 @@ object SudokuSolver {
             boxMask[b] = boxMask[b] or bit
         }
 
+        val givenCount = 81 - emptyCount
+        if (givenCount < 17) {
+            return SolveResult(
+                false,
+                errorMessage = "僅辨識到 $givenCount 格（需至少 17 格），已停止填答"
+            )
+        }
+
         if (emptyCount == 0) {
             return SolveResult(true, solvedBoard = board, moves = emptyList())
         }

@@ -210,13 +210,14 @@ class OverlayControlService : Service() {
                 }
                 screen.recycle()
 
-                updateStatus("求解中...")
+                val recognizedCount = board.count { it in 1..9 }
+                updateStatus("辨識${recognizedCount}格 求解中")
                 val result = withContext(Dispatchers.Default) {
                     SudokuSolver.solve(board)
                 }
 
                 if (!result.success) {
-                    updateStatus("辨識異常重試")
+                    updateStatus(if (recognizedCount < 17) "只認到${recognizedCount}格" else "辨識衝突重試")
                     return@launch
                 }
 
